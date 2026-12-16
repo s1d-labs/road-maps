@@ -24,6 +24,8 @@ Pages of dense state layers are small (APSAC: 100 features is about 29 MB of Esr
 older ArcGIS servers answer more reliably than GeoJSON. "verify": false only where the server's certificate fails (marked
 tls_unverified in the records)."""
 import json
+import re
+import time
 from pathlib import Path
 
 FAMILY = json.loads((Path(__file__).parent / "scrape.json").read_text())["family"]
@@ -437,3 +439,44 @@ PROJECTS += [{
     "items": [{"key": "count", "payload": {"url": f"{ESRI_IN}/IN_Habitation_2021/MapServer/0", "name": "pmgsy-hab", "size": 2000}}],
     "workers": 2, "delay_ms": 1000,
 }]
+
+# PMGSY GeoSadak Open Data (lane C2, 2026-12-17): the live government GIS of PMGSY moved to pmgsygeosadak.dord.gov.in (the old
+# geosadak-pmgsy.nic.in does not resolve). Citizen Section -> Open Data gives one shapefile zip per state and layer under the
+# Government Open Data License ("PMGSY Rural Connectivity Dataset", /MsFiles/TnC.html): POST /OpenData/DownloadShapefile with
+# states, layers and the form's anti-forgery token; the page's captcha is checked in the browser only and is not sent. Layers:
+# habitations (HAB_ID, name, population), DRRP roads (ER_ID, DRRP road code, category, name, owner), core network candidates and
+# PMGSY-I/II/III/IV and PM-JANMAN proposals (MRL_ID, CN_CODE, work name, length, year, batch). Files are dated in the zip (6-11 Dec
+# 2026 on the first check); Bihar DRRP is 87 MB (93,229 roads); a state without a layer gives a zip with an empty shapefile.
+# This is the current copy; road-maps-compiled holds a 2022 copy of five of these layers. India-only: Indian proxies. Keys carry
+# the month, so running Setup in a later month queues a new copy (stored under geosadak/<month>/).
+GEOSADAK = "https://pmgsygeosadak.dord.gov.in"
+GEOSADAK_STATES = ["AndhraPradesh", "ArunachalPradesh", "Assam", "Bihar", "Chhattisgarh", "Gujarat", "Haryana", "HimachalPradesh",
+                   "JammuAndKashmir", "Jharkhand", "Karnataka", "Kerala", "Ladakh", "MadhyaPradesh", "Maharashtra", "Manipur", "Meghalaya",
+                   "Mizoram", "Nagaland", "Odisha", "Punjab", "Rajasthan", "Sikkim", "Tamilnadu", "Telangana", "Tripura", "Uttarakhand",
+                   "UttarPradesh", "WestBengal"]          # /OpenData/getAllStates, 2026-12-17
+GEOSADAK_LAYERS = ["Habitation", "Proposal PM-JANMAN", "Proposal PMGSY-I", "Proposal PMGSY-II", "Proposal PMGSY-III",
+                   "Proposal PMGSY-IV", "Road(Candidate)", "Road(DRRP)"]          # /OpenData/getAllLayers, 2026-12-17
+GEOSADAK_MONTH = time.strftime("%Y-%m")
+
+
+def geosadak_file(layer, state):
+    """Road(DRRP), Bihar -> Road_DRRP_Bihar.zip (the server's own name is Road_DRRP_Bihar.zip too)."""
+    return re.sub(r"[^A-Za-z0-9-]+", "_", layer).strip("_") + f"_{state}.zip"
+
+
+_GS_SRC = "PMGSY GeoSadak Open Data (pmgsygeosadak.dord.gov.in/OpenData), Government Open Data License"
+PROJECTS += [{
+    "name": f"{FAMILY}-geosadak", "title": "PMGSY GeoSadak open data (live): habitations, DRRP roads, core network candidates, PMGSY-I..IV and PM-JANMAN proposals per state (shapefiles)",
+    "task": "release", "target": "pmgsygeosadak.dord.gov.in", "env": {}, "probe": f"{FAMILY}:pmgsygeosadak.dord.gov.in", "proxy": "IN",
+    "unit_label": "file", "record_label": "file",
+    "items": [{"key": f"gs-{GEOSADAK_MONTH}-{geosadak_file(ly, st)[:-4].lower()}",
+               "payload": {"url": f"{GEOSADAK}/OpenData/DownloadShapefile", "form_page": f"{GEOSADAK}/OpenData",
+                           "form": {"states": st, "layers": ly}, "magic": "PK",
+                           "name": f"geosadak/{GEOSADAK_MONTH}", "file": geosadak_file(ly, st), "source": _GS_SRC}}
+              for st in GEOSADAK_STATES for ly in GEOSADAK_LAYERS]
+             + [{"key": f"gs-{GEOSADAK_MONTH}-{f.split('.')[0].lower()}",
+                 "payload": {"url": f"{GEOSADAK}/MsFiles/{f}", "name": f"geosadak/{GEOSADAK_MONTH}", "file": f, "source": _GS_SRC}}
+                for f in ("MasterData.xls", "LayerDetails.pdf", "TnC.html")],
+    "workers": 1, "delay_ms": 3000,
+}]
+PROBES += [{"name": f"{FAMILY}:pmgsygeosadak.dord.gov.in", "url": f"{GEOSADAK}/OpenData/getAllLayers", "expect": "Road(DRRP)", "proxy": "IN"}]
